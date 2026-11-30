@@ -19,6 +19,7 @@ public class SearchController extends HttpServlet {
     private static final String HISTORY_KEY = "searchHistory";
     private static final int HISTORY_LIMIT = 5;
     private final ProductDAO productDAO = new ProductDAO();
+    private final dao.RecommendationDAO recommendationDAO = new dao.RecommendationDAO();
 
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
@@ -39,6 +40,8 @@ public class SearchController extends HttpServlet {
         String keyword = normalize(request.getParameter("q"));
         if (!keyword.isEmpty()) {
             rememberSearch(request.getSession(), keyword);
+            model.User user = (model.User) request.getSession().getAttribute("user");
+            if (user != null) recommendationDAO.recordSearch(user.getId(), keyword);
         }
         List<Product> products = keyword.isEmpty()
                 ? productDAO.getRecentProducts() : productDAO.searchProducts(keyword);

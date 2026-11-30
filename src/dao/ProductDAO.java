@@ -132,6 +132,33 @@ public class ProductDAO {
         return list;
     }
 
+    /** Fetches active catalog matches across pages for a user's search and saved-item interests. */
+    public List<Product> getRecommendationCandidates(List<String> terms) {
+        List<String> safeTerms = terms == null ? new ArrayList<>() : terms.stream()
+                .filter(t -> t != null && t.trim().length() >= 2).map(String::trim).distinct().limit(12)
+                .collect(java.util.stream.Collectors.toList());
+        List<Product> list = new ArrayList<>();
+        if (safeTerms.isEmpty()) return list;
+        StringBuilder where = new StringBuilder();
+        for (int i=0;i<safeTerms.size();i++) {
+            if (i>0) where.append(" OR ");
+            where.append("LOWER(p.title) LIKE LOWER(?) OR LOWER(p.description) LIKE LOWER(?)");
+        }
+        String sql = "SELECT p.*, pi.image_url FROM products p " +
+                "LEFT JOIN product_images pi ON p.id=pi.product_id AND pi.is_primary=1 " +
+                "WHERE p.status='ACTIVE' AND (" + where + ") " +
+                "ORDER BY COALESCE(p.bumped_at,p.created_at) DESC, p.id DESC LIMIT 200";
+        try (Connection conn=DBContext.getConnection(); PreparedStatement ps=conn.prepareStatement(sql)) {
+            int index=1;
+            for (String term : safeTerms) {
+                String pattern="%"+term+"%";
+                ps.setString(index++,pattern); ps.setString(index++,pattern);
+            }
+            try (ResultSet rs=ps.executeQuery()) { while(rs.next()) list.add(mapResultSetToProduct(rs)); }
+        } catch (SQLException e) { e.printStackTrace(); }
+        return list;
+    }
+
     // 1. Dành riêng hàng đầu tiên cho "Tin VIP Nổi Bật Hôm Nay" (Ad Density Control)
     // Lấy danh sách các bài VIP đang còn hạn (Kim Cương priority 2, Nổi Bật priority 1) kết hợp Seeded Random
     public List<Product> getActiveVipProducts(int seed, int limit) {
@@ -164,30 +191,40 @@ public class ProductDAO {
 
     // 2. Lấy danh sách sản phẩm phân trang kết hợp Seeded Random (Giải quyết The Pagination + RAND() Dilemma)
     // Đảm bảo trong suốt phiên của người dùng, trang 1, 2, 3... hoàn toàn nhất quán, không trùng lặp và không sót bài
-    public List<Product> getPaginatedProducts(int page, int pageSize, int seed) {
+    public List<Product> getPaginatedProducts(int page, int pageSize, int seed, java.util.Set<Integer> seenVipIds) {
         List<Product> list = new ArrayList<>();
         int safePage = Math.max(1, page);
         int safeSize = pageSize > 0 ? pageSize : 12;
         int offset = (safePage - 1) * safeSize;
+        List<Integer> safeSeenIds = seenVipIds == null ? new ArrayList<>() : seenVipIds.stream()
+                .filter(id -> id != null && id > 0).distinct().collect(java.util.stream.Collectors.toList());
 
         String randClause = seed > 0 ? "RAND(?)" : "RAND()";
+        String unseenVipRank = safeSeenIds.isEmpty()
+                ? "CASE WHEN (p.is_pinned = 1 AND p.pinned_until > NOW()) THEN 0 ELSE 1 END"
+                : "CASE WHEN (p.is_pinned = 1 AND p.pinned_until > NOW()) AND p.id NOT IN (" +
+                  safeSeenIds.stream().map(id -> Integer.toString(id)).collect(java.util.stream.Collectors.joining(",")) +
+                  ") THEN 0 ELSE 1 END";
         String sql = "SELECT p.*, pi.image_url FROM products p " +
                      "LEFT JOIN product_images pi ON p.id = pi.product_id AND pi.is_primary = 1 " +
                      "WHERE p.status = 'ACTIVE' " +
                      "ORDER BY (p.is_pinned = 1 AND p.pinned_until > NOW()) DESC, " +
                      "p.priority_level DESC, " +
+                     unseenVipRank + ", " +
                      "CASE WHEN (p.is_pinned = 1 AND p.pinned_until > NOW()) THEN " + randClause + " ELSE 0 END, " +
                      "COALESCE(p.bumped_at, p.created_at) DESC, p.id DESC LIMIT ? OFFSET ?";
 
+        boolean queryFailed = false;
         try (Connection conn = DBContext.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
+            int paramIndex = 1;
             if (seed > 0) {
-                ps.setInt(1, seed);
-                ps.setInt(2, safeSize);
-                ps.setInt(3, offset);
+                ps.setInt(paramIndex++, seed);
+                ps.setInt(paramIndex++, safeSize);
+                ps.setInt(paramIndex, offset);
             } else {
-                ps.setInt(1, safeSize);
-                ps.setInt(2, offset);
+                ps.setInt(paramIndex++, safeSize);
+                ps.setInt(paramIndex, offset);
             }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -196,8 +233,32 @@ public class ProductDAO {
             }
         } catch (SQLException e) {
             e.printStackTrace();
+            queryFailed = true;
+        }
+        // Nếu truy vấn có danh sách đã xem gặp lỗi, vẫn trả tin theo thứ tự VIP cơ bản
+        // để trang chủ không bị trống hoàn toàn.
+        if (queryFailed && !safeSeenIds.isEmpty()) {
+            return getPaginatedProducts(page, pageSize, seed, java.util.Collections.emptySet());
         }
         return list;
+    }
+
+    public List<Integer> getActiveVipIds(List<Integer> productIds) {
+        List<Integer> activeIds = new ArrayList<>();
+        if (productIds == null || productIds.isEmpty()) return activeIds;
+        String placeholders = String.join(",", java.util.Collections.nCopies(productIds.size(), "?"));
+        String sql = "SELECT id FROM products WHERE id IN (" + placeholders +
+                     ") AND status = 'ACTIVE' AND is_pinned = 1 AND pinned_until > NOW()";
+        try (Connection conn = DBContext.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < productIds.size(); i++) ps.setInt(i + 1, productIds.get(i));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) activeIds.add(rs.getInt("id"));
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return activeIds;
     }
 
     // Đếm tổng số bài đăng ACTIVE phục vụ tính tổng số trang
@@ -246,7 +307,7 @@ public class ProductDAO {
         List<Product> list = new ArrayList<>();
         String sql = "SELECT p.*, pi.image_url FROM products p " +
                      "LEFT JOIN product_images pi ON p.id = pi.product_id AND pi.is_primary = 1 " +
-                     "WHERE p.status = 'ACTIVE' AND (p.title LIKE ? OR p.description LIKE ?) " +
+                     "WHERE p.status = 'ACTIVE' AND (LOWER(p.title) LIKE LOWER(?) OR LOWER(p.description) LIKE LOWER(?)) " +
                      "ORDER BY (p.is_pinned = 1 AND p.pinned_until > NOW()) DESC, " +
                      "p.priority_level DESC, " +
                      "CASE WHEN (p.is_pinned = 1 AND p.pinned_until > NOW()) THEN RAND() ELSE 0 END, " +
@@ -271,7 +332,7 @@ public class ProductDAO {
     // Gợi ý tìm kiếm — CHỈ bài ACTIVE
     public List<Product> getProductSuggestions(String keyword) {
         List<Product> suggestions = new ArrayList<>();
-        String sql = "SELECT title, price FROM products WHERE status = 'ACTIVE' AND title LIKE ? ORDER BY id DESC LIMIT 5";
+        String sql = "SELECT title, price FROM products WHERE status = 'ACTIVE' AND LOWER(title) LIKE LOWER(?) ORDER BY id DESC LIMIT 5";
 
         try (Connection conn = DBContext.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {

@@ -401,9 +401,18 @@
       <h2 id="sectionTitle" class="text-xl font-bold text-slate-900">
         <c:choose>
           <c:when test="${not empty searchKeyword}">Kết quả tìm kiếm cho: <c:out value="${searchKeyword}"/></c:when>
+          <c:when test="${sessionScope.user != null}">Tin phù hợp với bạn và tin đăng mới nhất</c:when>
           <c:otherwise>Tin Đăng Mới Nhất Quanh Khu Vực Của Bạn</c:otherwise>
         </c:choose>
       </h2>
+      <c:if test="${sessionScope.user != null}">
+        <p class="text-xs text-blue-700 mt-1">
+          <c:choose>
+            <c:when test="${personalizedRecommendations}">✦ Đã cá nhân hóa theo tin đã xem, yêu thích, tìm kiếm, mua và đăng.</c:when>
+            <c:otherwise>✦ Gợi ý sẽ cá nhân hóa theo tin bạn xem, yêu thích, tìm kiếm, mua và đăng.</c:otherwise>
+          </c:choose>
+        </p>
+      </c:if>
       <p id="resultCountText" class="text-xs text-slate-500 mt-1">
         <c:choose>
           <c:when test="${not empty searchKeyword}">Tìm thấy ${products.size()} sản phẩm phù hợp</c:when>
@@ -457,7 +466,7 @@
       </c:when>
       <c:otherwise>
         <c:forEach var="p" items="${products}" varStatus="status">
-          <div class="product-card bg-white rounded-xl ${p.vipActive ? (p.priorityLevel >= 2 ? 'ring-2 ring-purple-500 border border-purple-400 shadow-md shadow-purple-100/50' : 'ring-2 ring-amber-400 border border-amber-300 shadow-md shadow-amber-100/50') : 'border border-slate-200 shadow-sm'} overflow-hidden hover:shadow-lg transition flex flex-col group h-full cursor-pointer relative" data-category="${p.categoryId}" data-deal-type="<c:out value='${p.dealType}'/>" data-shipping="${p.deliveryMethod == 2 ? '3pl' : 'pickup'}" data-province="<c:out value='${p.province}'/>" data-ward="<c:out value='${p.ward}'/>" data-price="${p.price}" data-vip="${p.vipActive}" data-priority="${p.priorityLevel}" data-initial-order="${status.index}" onclick="window.location.href='product-detail?id=${p.id}'">
+          <div class="product-card bg-white rounded-xl ${p.vipActive ? (p.priorityLevel >= 2 ? 'ring-2 ring-purple-500 border border-purple-400 shadow-md shadow-purple-100/50' : 'ring-2 ring-amber-400 border border-amber-300 shadow-md shadow-amber-100/50') : 'border border-slate-200 shadow-sm'} overflow-hidden hover:shadow-lg transition flex flex-col group h-full cursor-pointer relative" data-category="${p.categoryId}" data-deal-type="<c:out value='${p.dealType}'/>" data-shipping="${p.deliveryMethod == 2 ? '3pl' : 'pickup'}" data-province="<c:out value='${p.province}'/>" data-ward="<c:out value='${p.ward}'/>" data-price="${p.price}" data-vip="${p.vipActive}" data-vip-seen="${seenVipIds.contains(p.id)}" data-product-id="${p.id}" data-priority="${p.priorityLevel}" data-initial-order="${status.index}" onclick="window.location.href='product-detail?id=${p.id}'">
             <div class="relative w-full h-48 sm:h-52 bg-slate-100 overflow-hidden shrink-0">
               <c:choose>
                 <c:when test="${not empty p.primaryImage}">
@@ -745,6 +754,9 @@
         if (prioA !== prioB) {
           return prioB - prioA;
         }
+        const seenA = a.getAttribute('data-vip-seen') === 'true';
+        const seenB = b.getAttribute('data-vip-seen') === 'true';
+        if (vipA && seenA !== seenB) return seenA ? 1 : -1;
         const priceA = parseFloat(a.getAttribute('data-price')) || 0;
         const priceB = parseFloat(b.getAttribute('data-price')) || 0;
         return sortOrder === 'price_asc' ? priceA - priceB : priceB - priceA;
@@ -764,6 +776,9 @@
         if (prioA !== prioB) {
           return prioB - prioA;
         }
+        const seenA = a.getAttribute('data-vip-seen') === 'true';
+        const seenB = b.getAttribute('data-vip-seen') === 'true';
+        if (vipA && seenA !== seenB) return seenA ? 1 : -1;
         // Giữ nguyên thứ tự ban đầu từ server (Đã xử lý Kim Cương & Nổi Bật ở đầu trang chủ & Đẩy tin mới nhất)
         const orderA = parseInt(a.getAttribute('data-initial-order')) || 0;
         const orderB = parseInt(b.getAttribute('data-initial-order')) || 0;
@@ -787,9 +802,51 @@
     if (loadMoreButton) loadMoreButton.style.display = visibleCount === 0 ? 'none' : '';
   }
 
+  function trackVipImpressions() {
+    if (!('IntersectionObserver' in window)) return;
+    const impressed = new Set();
+    const timers = new Map();
+    const cards = document.querySelectorAll('.product-card[data-vip="true"][data-product-id]');
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        const card = entry.target;
+        if (impressed.has(card)) return;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5 && document.visibilityState === 'visible') {
+          if (timers.has(card)) return;
+          timers.set(card, setTimeout(() => {
+            timers.delete(card);
+            if (document.visibilityState !== 'visible' || !card.isConnected) return;
+            impressed.add(card);
+            observer.unobserve(card);
+            const body = new URLSearchParams({ ids: card.dataset.productId });
+            fetch('<%= request.getContextPath() %>/vip-impression', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+              body,
+              keepalive: true
+            }).catch(() => {});
+          }, 1000));
+        } else if (timers.has(card)) {
+          clearTimeout(timers.get(card));
+          timers.delete(card);
+        }
+      });
+    }, { threshold: [0.5] });
+    cards.forEach(card => observer.observe(card));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      cards.forEach(card => {
+        if (impressed.has(card)) return;
+        observer.unobserve(card);
+        observer.observe(card);
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', async () => {
     await initializeLocationFilters();
     applyFilters();
+    trackVipImpressions();
   });
 
 
