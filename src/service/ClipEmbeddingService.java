@@ -135,6 +135,23 @@ public class ClipEmbeddingService {
         return new float[0];
     }
 
+    /** Encodes a short search phrase in the same CLIP space used for listing images. */
+    public static float[] getEmbeddingFromText(String text) {
+        if (text == null || text.trim().isEmpty()) return new float[0];
+        try {
+            String formBody = "text=" + URLEncoder.encode(text.trim(), StandardCharsets.UTF_8);
+            HttpRequest request = HttpRequest.newBuilder().uri(URI.create(BASE_URL + "/embed-text"))
+                    .timeout(Duration.ofSeconds(5)).header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(formBody)).build();
+            HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 200) {
+                JsonNode node = MAPPER.readTree(response.body()).get("embedding");
+                if (node != null && node.isArray()) return MAPPER.convertValue(node, float[].class);
+            }
+        } catch (Exception e) { System.err.println("[ClipEmbeddingService] Text embedding unavailable: " + e.getMessage()); }
+        return new float[0];
+    }
+
     // Helper tạo multipart payload dạng binary an toàn
     private static byte[] createMultipartPayload(String boundary, byte[] fileBytes, String filename) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();

@@ -25,6 +25,7 @@ import java.util.Map;
 
 @WebServlet("/product-detail")
 public class ProductDetailController extends HttpServlet {
+    private final dao.RecommendationDAO recommendationDAO = new dao.RecommendationDAO();
     private ProductDAO productDAO = new ProductDAO();
     private ProductImageDAO productImageDAO = new ProductImageDAO();
     private UserDao userDao = new UserDao();
@@ -67,6 +68,7 @@ public class ProductDetailController extends HttpServlet {
                     User currentUser = (sess != null) ? (User) sess.getAttribute("user") : null;
                     boolean isOwner = currentUser != null && currentUser.getId() == product.getUserId();
                     boolean isAdmin = currentUser != null && "ADMIN".equalsIgnoreCase(currentUser.getRole());
+                    if (currentUser != null && !isOwner) recommendationDAO.recordView(currentUser.getId(), id);
                     String productTransactionState = currentUser == null ? "" :
                             orderDAO.getUserProductTransactionState(id, currentUser.getId());
 
